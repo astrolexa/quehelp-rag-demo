@@ -65,6 +65,14 @@ flowchart LR
 
 `integrations/n8n/` 收錄以 n8n 串接 LINE Messaging API 的流程：LINE 對話機器人（可改接本系統的 `/api/chat`），以及定時彙整新聞推播到 LINE。流程圖與設定方式見 [integrations/n8n/README.md](integrations/n8n/README.md)。
 
+## 另一種實作：Dify 工單客服流程
+
+同樣是 RAG 客服，[docs/dify-workflow.md](docs/dify-workflow.md) 介紹以 Dify Chatflow 實作的版本（情境為虛構）。內容包括：
+- 16 個節點的工作流：截圖理解、意圖分類、雙層防禦、雲端／地端雙模型切換
+- Parent-Child 切塊與 Hybrid Search 的設計
+- 從失敗案例反推的 Prompt 規則
+- 46 個版本的迭代紀錄
+
 ## 評估
 
 RAG 最難的不是「能回答」，而是確認回答**對不對**。`eval/` 放了 22 題問答集，每題標註正確答案所在的文件與關鍵事實（金額、天數、期限），用來比較不同設定對檢索結果的影響。
