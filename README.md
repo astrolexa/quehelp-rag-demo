@@ -61,6 +61,10 @@ flowchart LR
 | 情境規則（Skills） | `skills/*/SKILL.md` 以 frontmatter 描述觸發情境 | 新增客服流程只要加一個 Markdown 檔，不需改程式 |
 | 金鑰不離開後端 | 金鑰只放在 `backend/.env`；MCP 設定範本只回傳佔位字串 | 避免金鑰透過 API 回應外流 |
 
+## LINE 整合（n8n）
+
+`integrations/n8n/` 收錄以 n8n 串接 LINE Messaging API 的流程：LINE 對話機器人（可改接本系統的 `/api/chat`），以及定時彙整新聞推播到 LINE。流程圖與設定方式見 [integrations/n8n/README.md](integrations/n8n/README.md)。
+
 ## 評估
 
 RAG 最難的不是「能回答」，而是確認回答**對不對**。`eval/` 放了 22 題問答集，每題標註正確答案所在的文件與關鍵事實（金額、天數、期限），用來比較不同設定對檢索結果的影響。
@@ -144,4 +148,5 @@ backend/
   knowledge_base/     虛構的範例知識庫
 frontend/             Vue 3 + TypeScript 介面
 eval/                 問答評估集與評估程式
+integrations/n8n/     n8n × LINE 對話機器人與新聞推播流程
 ```

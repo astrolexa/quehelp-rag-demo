@@ -1,0 +1,416 @@
+{
+  "name": "Send Stock News",
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "When clicking \"Test workflow\"",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        120,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "maxItems": 3
+      },
+      "name": "Limit",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        500,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.line.me/v2/bot/message/push",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer {{ $env.LINE_CHANNEL_ACCESS_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ \nJSON.stringify({\n  \"to\": \"<LINE_USER_ID>\",\n  \"messages\": [\n    {\n      \"type\": \"text\",\n      \"text\": $json.news_data\n    }\n  ]\n}) \n}}",
+        "options": {}
+      },
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1260,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ \"https://news.google.com/rss/search?q=\" + encodeURIComponent(\"金融 OR 台股\") + \"&hl=zh-TW&gl=TW&ceid=TW:zh-Hant\" }}",
+        "options": {
+          "ignoreSSL": false
+        }
+      },
+      "name": "RSS Read-金融 OR 台股",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [
+        320,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ \"https://news.google.com/rss/search?q=\" + encodeURIComponent(\"美股\") + \"&hl=zh-TW&gl=TW&ceid=TW:zh-Hant\" }}",
+        "options": {}
+      },
+      "name": "RSS Read-美股",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [
+        320,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ \"https://news.google.com/rss/search?q=\" + encodeURIComponent(\"AI OR 國際趨勢\") + \"&hl=zh-TW&gl=TW&ceid=TW:zh-Hant\" }}",
+        "options": {}
+      },
+      "name": "RSS Read-AI OR 國際趨勢",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [
+        320,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "maxItems": 3
+      },
+      "name": "Limit1",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        480,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "maxItems": 3
+      },
+      "name": "Limit2",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [
+        480,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "chooseBranch"
+      },
+      "name": "Merge",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        780,
+        160
+      ],
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "mode": "chooseBranch"
+      },
+      "name": "Merge2",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        920,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. 取得第一個輸入項（因為你的資料包在第一個 item 的 data 欄位裡）\nconst inputItem = $input.first().json;\nconst newsList = inputItem.data || [];\n\nlet combined = \"📢 今日新聞彙整：\\n\\n\";\n\n// 2. 遍歷 data 陣列裡面的每一則新聞\nnewsList.forEach((i, index) => {\n  const title = i.title || \"無標題\";\n  const link = i.link || \"無連結\";\n  let date = i.isoDate || \"無日期\";\n  if (date !== \"無日期\" && date.includes(\"T\")) {\n    date = date.replace(\"T\", \" \").substring(0, 16); \n  }\n  \n  // 格式化輸出\n  // combined += `${index + 1}. ${title}\\n🔗 ${link}\\n📅 ${date}\\n\\n`;\n  combined += `${index + 1}. ${title}\\n\\n${link}\\n\\n📅 ${date}\\n\\n--------------------\\n\\n`;\n});\n\n// 3. 如果沒新聞的處理\nif (newsList.length === 0) {\n  combined = \"今日無相關新聞內容。\";\n}\n\n// 4. 回傳一個單一 Item 給 HTTP Request，確保只發送一次訊息\nreturn [\n  {\n    json: {\n      news_data: combined,\n      count: newsList.length\n    }\n  }\n];"
+      },
+      "name": "Code4",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "model": "qwen2:1.5b",
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "name": "Ollama Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        1260,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 4
+            },
+            {}
+          ]
+        }
+      },
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        120,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "prompt": "=你現在是一個資深的財經分析師。請根據以下新聞資料進行分類整理與總結。\n\n新聞資料：\n{{ $json.news_data }}\n\n請嚴格依照以下「範例格式」輸出，不要自作主張，不要使用 ** 符號：\n\n[台股/金融 Top]\nTitle: (請填入第 1 則標題)\nLink: (請填入第 1 則網址)\nDate: (請填入第 1 則日期)\n\nTitle: (請填入第 2 則標題)\nLink: (請填入第 2 則網址)\nDate: (請填入第 2 則日期)\n\n[美股 Top]\nTitle: (請填入第 3 則標題)\nLink: (請填入第 3 則網址)\nDate: (請填入第 3 則日期)\n\nTitle: (請填入第 4 則標題)\nLink: (請填入第 4 則網址)\nDate: (請填入第 4 則日期)\n\n[AI/國際趨勢]\nTitle: (請填入第 5 則標題)\nLink: (請填入第 5 則網址)\nDate: (請填入第 5 則日期)\n\nTitle: (請填入第 6 則標題)\nLink: (請填入第 6 則網址)\nDate: (請填入第 6 則日期)\n\n[觀點總結]\n1. (觀點一)\n2. (觀點二)\n3. (觀點三)\n\n嚴格要求：純文字輸出，Link 不可換行，總結不超過 200 字。"
+      },
+      "name": "Basic LLM Chain",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.3,
+      "position": [
+        1240,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "options": {}
+      },
+      "name": "Aggregate",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        940,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// 1. 讀取上游 RSS 傳進來的原始 link 欄位\nconst googleNewsUrl = $input.item.json.link; \n\nif (googleNewsUrl && googleNewsUrl.includes('news.google.com/rss/articles/')) {\n    try {\n        // 2. 切割網址，取出網址最後那串很長的 Base64 亂碼\n        const urlParts = googleNewsUrl.split('/');\n        let base64Str = urlParts[urlParts.length - 1].split('?')[0];\n        \n        // 3. 補齊 Base64 標準長度所需的等號 (=)\n        while (base64Str.length % 4 !== 0) {\n            base64Str += '=';\n        }\n        \n        // 4. 將 Base64 解碼為 Buffer 再轉成字串\n        const decodedBuffer = Buffer.from(base64Str, 'base64');\n        const decodedStr = decodedBuffer.toString('utf-8');\n        \n        // 5. 用正規表達式把真實的新聞網址過濾出來\n        const match = decodedStr.match(/https?:\\/\\/[^\\s\"'\\\\]+/);\n        if (match) {\n            // 清理網址尾端可能夾帶的二進位殘留雜訊\n            let cleanUrl = match[0];\n            const noiseIndex = cleanUrl.search(/[^\\w\\d\\/\\-\\_\\.\\~\\!\\*\\'\\(\\)\\:\\@\\&\\=\\+\\$\\,\\?\\#\\[\\]\\%]/);\n            if (noiseIndex !== -1) {\n                cleanUrl = cleanUrl.substring(0, noiseIndex);\n            }\n            $input.item.json.clean_url = cleanUrl;\n        } else {\n            $input.item.json.clean_url = googleNewsUrl; \n        }\n    } catch (e) {\n        $input.item.json.clean_url = googleNewsUrl; // 萬一出錯，保險起見保留原網址\n    }\n} else {\n    $input.item.json.clean_url = googleNewsUrl;\n}\n\n// 6. 輸出處理後的資料\nreturn $input.item;"
+      },
+      "name": "Code",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        740,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://is.gd/create.php",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "format",
+              "value": "simple"
+            },
+            {
+              "name": "url",
+              "value": "={{ $json.link }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "HTTP Request1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        740,
+        480
+      ]
+    }
+  ],
+  "connections": {
+    "When clicking \"Test workflow\"": {
+      "main": [
+        [
+          {
+            "node": "RSS Read-金融 OR 台股",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Read-美股",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Read-AI OR 國際趨勢",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Limit": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS Read-金融 OR 台股": {
+      "main": [
+        [
+          {
+            "node": "Limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS Read-美股": {
+      "main": [
+        [
+          {
+            "node": "Limit1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RSS Read-AI OR 國際趨勢": {
+      "main": [
+        [
+          {
+            "node": "Limit2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Limit1": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Limit2": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Aggregate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code4": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "RSS Read-金融 OR 台股",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Read-美股",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "RSS Read-AI OR 國際趨勢",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate": {
+      "main": [
+        [
+          {
+            "node": "Code4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
