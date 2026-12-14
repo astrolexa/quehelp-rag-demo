@@ -1,0 +1,25 @@
+# Sensitive Configuration
+.env
+*.env
+
+# Local Vector Databases & Caches
+backend/vector_db/
+backend/temp_kb/
+.idea/
+.vscode/
+
+# Python Caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.venv/
+venv/
+ENV/
+
+# Frontend builds and dependencies
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+frontend/.env.*.local

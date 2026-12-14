@@ -1,0 +1,142 @@
+# QueHelp：RAG 企業客服問答系統
+
+以檢索增強生成（RAG）實作的客服問答系統。客服人員或顧客用自然語言提問，系統從企業知識庫（PDF、Word、Markdown）找出相關段落，再由大型語言模型依據這些段落回答，並附上引用來源。
+
+知識庫同時以 **Model Context Protocol（MCP）** 包裝成工具，外部的 AI 助理也能查詢同一份知識庫。
+
+> 本 repo 為公開展示版。知識庫是虛構的「晴川生活家電」客服文件，公司、產品型號、地址與電話皆非真實。
+
+## 架構
+
+```mermaid
+flowchart LR
+    subgraph FE[前端 Vue 3 + TypeScript]
+        UI[對話介面]
+        KM[知識庫檔案管理]
+    end
+    subgraph BE[後端 FastAPI]
+        API[REST API]
+        AG[Agent<br/>工具呼叫迴圈]
+        SK[Skills<br/>情境規則]
+    end
+    subgraph MCP[MCP Server（stdio）]
+        T1[list_knowledge_files]
+        T2[read_knowledge_file]
+        T3[search_knowledge]
+    end
+    subgraph RAG[RAG（LlamaIndex）]
+        LD[文件載入<br/>PDF / DOCX / MD]
+        SP[切塊<br/>SentenceSplitter]
+        VI[(向量索引)]
+    end
+    LLM[LLM<br/>Gemini / OpenAI / Ollama]
+    EXT[外部 AI 助理]
+
+    UI --> API --> AG
+    KM --> API
+    SK -.-> AG
+    AG <-->|JSON-RPC| MCP
+    AG <--> LLM
+    T3 --> VI
+    LD --> SP --> VI
+    T1 & T2 --> LD
+    EXT -.->|同一個 MCP Server| MCP
+```
+
+**一次問答的流程**
+
+1. 前端把問題與對話紀錄送到 `/api/chat`。
+2. Agent 組出系統提示詞（`AGENTS.md`），並依問題套用 `skills/` 中對應的情境規則（例如退貨、會員權益）。
+3. LLM 決定要呼叫哪個 MCP 工具：先 `search_knowledge` 做向量檢索，需要時再 `read_knowledge_file` 讀整份文件。
+4. 檢索結果連同來源檔名、頁碼、相似度交回 LLM 產生回答，最多 5 輪工具呼叫。
+
+## 設計重點
+
+| 項目 | 做法 | 原因 |
+|---|---|---|
+| 模型可替換 | 依序嘗試 Gemini → OpenAI → 本機 Ollama，啟動時先以一次 embedding 驗證金鑰 | 金鑰失效或額度用完時自動降級，離線也能測試 |
+| 索引依模型分開存放 | `vector_db/<embedding 模型名稱>/` | 換 embedding 模型時，不會誤用不同維度的舊索引 |
+| 回答附來源 | 每段檢索結果帶檔名、頁碼與相似度 | 客服可以回頭核對原文，降低「看起來很合理但是錯的」回答 |
+| 工具化（MCP） | 知識庫的列出、讀取、搜尋包成 MCP 工具 | 同一份知識庫可同時供本系統與其他 AI 助理使用，不必各自實作 |
+| 情境規則（Skills） | `skills/*/SKILL.md` 以 frontmatter 描述觸發情境 | 新增客服流程只要加一個 Markdown 檔，不需改程式 |
+| 金鑰不離開後端 | 金鑰只放在 `backend/.env`；MCP 設定範本只回傳佔位字串 | 避免金鑰透過 API 回應外流 |
+
+## 評估
+
+RAG 最難的不是「能回答」，而是確認回答**對不對**。`eval/` 放了 22 題問答集，每題標註正確答案所在的文件與關鍵事實（金額、天數、期限），用來比較不同設定對檢索結果的影響。
+
+```bash
+python eval/run_eval.py                        # 比較不同切塊大小的檢索命中率
+python eval/run_eval.py --answer --chunk 256   # 另外檢查回答是否包含正確事實
+```
+
+- **Hit@3**：正確文件出現在前 3 個檢索結果中的比例
+- **MRR**：正確文件第一次出現名次的倒數平均，越接近 1 表示排得越前面
+
+**結果**（embedding：nomic-embed-text，本機 Ollama，top_k = 3）
+
+| 切塊大小（token） | 區塊數 | Hit@3 | MRR |
+|---|---|---|---|
+| 128 | 44 | 77% | 0.62 |
+| 256 | 22 | 77% | 0.64 |
+| 512 | 11 | 77% | 0.67 |
+| 1024 | 7 | 82% | 0.61 |
+
+**觀察**
+
+- 切塊大小對這份小型知識庫影響有限；錯誤主要來自 **embedding 模型對中文同義說法的辨識**。
+  - 問「冰箱可以配送到**金門**嗎？」，文件寫的是「**離島**（澎湖、金門、馬祖）……大型家電不配送至離島」，各種切塊大小都檢索不到。
+  - 問「消費**一萬元**以上可以分幾期？」，文件寫的是「滿 **NT$10,000**」，同樣找不到。
+- 回答正確率（llama3.2，切塊 512）只有 **50%**。檢索失敗時，模型不一定會說「找不到」，反而可能編出看似合理的答案：
+  - 問「冰箱可以配送到金門嗎？」，回答「本公司仍能提供配送服務」，與文件相反。
+  - 問「免運門檻？」，回答「超過 500 元」，文件寫的是 NT$1,500。
+- 關鍵字比對的評分方式也有誤判：「週日不可以打客服電話」意思正確，但不含關鍵字「休息」而被判錯。自動評分需要搭配人工抽查，或改用語意比對。
+- 這類錯誤無法靠調整切塊解決。可能的改善方向：改用多語言 embedding 模型、加入關鍵字檢索做混合式檢索、在建立索引時補充同義詞。這也是我想進一步研究的問題：**如何用可重現的方式評估並改善企業 RAG 系統的可靠度**。
+
+## 執行方式
+
+需要 Python 3.11 以上、Node.js 20 以上。沒有 API 金鑰時會使用本機 [Ollama](https://ollama.com)（需先 `ollama pull llama3.2` 與 `ollama pull nomic-embed-text`）。
+
+```bash
+# 後端
+cd backend
+pip install -r requirements.txt
+cp .env.example .env          # 選填：填入 GEMINI_API_KEY 或 OPENAI_API_KEY
+python main.py                # http://127.0.0.1:8000
+
+# 前端（另開終端機）
+cd frontend
+npm install
+npm run dev                   # http://localhost:5173
+```
+
+單獨測試 MCP 工具：`python backend/test_mcp.py`
+
+## 環境變數
+
+| 變數 | 說明 |
+|---|---|
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | 使用 Gemini（預設 gemini-2.5-flash） |
+| `OPENAI_API_KEY` / `OPENAI_MODEL` | 使用 OpenAI（預設 gpt-4o-mini） |
+| `OLLAMA_LLM_MODEL` / `OLLAMA_EMBED_MODEL` | 本機 Ollama 模型（預設 llama3.2、nomic-embed-text） |
+
+## 已知限制
+
+- 上傳新文件後，需刪除 `backend/vector_db/` 重建索引，新內容才會被檢索到。
+- 上傳與刪除 API 沒有權限控管，僅適合本機或內部測試環境。
+- 評估集只有 22 題，用來比較設定差異，不足以代表正式環境的表現。
+
+## 檔案結構
+
+```
+backend/
+  main.py             FastAPI 端點
+  agent.py            Agent：系統提示詞、Skills、各家 LLM 的工具呼叫迴圈
+  mcp_server.py       MCP Server：知識庫工具
+  rag.py              文件載入、切塊、向量索引、查詢
+  AGENTS.md           客服角色與回答準則
+  skills/             情境規則
+  knowledge_base/     虛構的範例知識庫
+frontend/             Vue 3 + TypeScript 介面
+eval/                 問答評估集與評估程式
+```
