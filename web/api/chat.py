@@ -1,11 +1,19 @@
 """QueHelp 線上版問答 API（Vercel Python Function）。
 
-流程：驗證存取碼 → 限流 → 問題轉向量 → Neon pgvector 檢索 → Gemini 依檢索內容回答。
+流程：驗證存取碼 → 單一 IP 限流 → 快取 → 熔斷檢查 → 全站每日上限
+      → 問題轉向量 → Neon pgvector 檢索 → Gemini 依檢索內容回答。
 所有金鑰只從環境變數讀取，不會回傳給瀏覽器。
+
+防護：
+- CHAT_ENABLED=false：一鍵關閉，不再呼叫任何外部 API。
+- 相同問題快取：答過的問題直接回傳，不消耗 Gemini 額度，也不計入每日上限。
+- 自動熔斷：5 分鐘內失敗 5 次，或被 Gemini 限流（429），暫停呼叫 10 分鐘。
 """
+import hashlib
 import hmac
 import json
 import os
+import re
 import time
 from http.server import BaseHTTPRequestHandler
 
@@ -19,7 +27,10 @@ EMBED_DIM = 768
 TOP_K = 4
 MAX_QUESTION_CHARS = 300
 RATE_PER_MINUTE = int(os.environ.get("RATE_LIMIT_PER_MINUTE", "6"))
-RATE_PER_DAY = int(os.environ.get("RATE_LIMIT_PER_DAY", "300"))
+RATE_PER_DAY = int(os.environ.get("RATE_LIMIT_PER_DAY", "200"))
+CACHE_DAYS = 7
+BREAKER_FAILURES = 5
+BREAKER_MINUTES = 10
 
 SYSTEM_PROMPT = """你是「晴川生活家電」的線上客服助理。
 
@@ -50,21 +61,70 @@ def authorized(headers) -> bool:
     return False
 
 
-def within_rate_limit(conn, ip: str) -> bool:
-    now = time.gmtime()
-    minute_key = f"ip:{ip}:{time.strftime('%Y%m%d%H%M', now)}"
-    day_key = f"all:{time.strftime('%Y%m%d', now)}"
+def _bump(conn, key: str) -> int:
     with conn.cursor() as cur:
-        counts = []
-        for key in (minute_key, day_key):
-            cur.execute(
-                "INSERT INTO api_usage (bucket, n) VALUES (%s, 1) "
-                "ON CONFLICT (bucket) DO UPDATE SET n = api_usage.n + 1 RETURNING n",
-                (key,),
-            )
-            counts.append(cur.fetchone()[0])
+        cur.execute(
+            "INSERT INTO api_usage (bucket, n) VALUES (%s, 1) "
+            "ON CONFLICT (bucket) DO UPDATE SET n = api_usage.n + 1 RETURNING n",
+            (key,),
+        )
+        n = cur.fetchone()[0]
     conn.commit()
-    return counts[0] <= RATE_PER_MINUTE and counts[1] <= RATE_PER_DAY
+    return n
+
+
+def ip_within_limit(conn, ip: str) -> bool:
+    return _bump(conn, f"ip:{ip}:{time.strftime('%Y%m%d%H%M', time.gmtime())}") <= RATE_PER_MINUTE
+
+
+def daily_within_limit(conn) -> bool:
+    return _bump(conn, f"all:{time.strftime('%Y%m%d', time.gmtime())}") <= RATE_PER_DAY
+
+
+def cache_key(question: str) -> str:
+    norm = re.sub(r"[\s？?。！!，,、]+", "", question).lower()
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
+
+
+def cache_get(conn, key: str):
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT answer, sources FROM answer_cache WHERE qhash = %s "
+            "AND created_at > now() - make_interval(days => %s)",
+            (key, CACHE_DAYS),
+        )
+        return cur.fetchone()
+
+
+def cache_put(conn, key: str, reply: str, sources: list):
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO answer_cache (qhash, answer, sources) VALUES (%s, %s, %s) "
+            "ON CONFLICT (qhash) DO UPDATE SET answer = EXCLUDED.answer, sources = EXCLUDED.sources, created_at = now()",
+            (key, reply, json.dumps(sources, ensure_ascii=False)),
+        )
+    conn.commit()
+
+
+def breaker_open(conn) -> bool:
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM api_state WHERE key = 'breaker' AND until > now()")
+        return cur.fetchone() is not None
+
+
+def record_failure(conn, exc: Exception):
+    now = time.gmtime()
+    window = f"fail:{time.strftime('%Y%m%d%H', now)}{now.tm_min // 5}"
+    failures = _bump(conn, window)
+    if getattr(exc, "code", None) == 429 or failures >= BREAKER_FAILURES:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO api_state (key, until) VALUES ('breaker', now() + make_interval(mins => %s)) "
+                "ON CONFLICT (key) DO UPDATE SET until = EXCLUDED.until",
+                (BREAKER_MINUTES,),
+            )
+        conn.commit()
+        print(f"circuit breaker opened for {BREAKER_MINUTES} minutes")
 
 
 def embed_query(text: str) -> list[float]:
@@ -112,6 +172,8 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
+        if os.environ.get("CHAT_ENABLED", "true").strip().lower() == "false":
+            return self._send(503, {"error": "線上問答目前暫停中"})
         headers = {k.lower(): v for k, v in self.headers.items()}
         if not authorized(headers):
             return self._send(401, {"error": "存取碼錯誤"})
@@ -129,18 +191,32 @@ class handler(BaseHTTPRequestHandler):
         ip = (headers.get("x-forwarded-for", "") or headers.get("x-real-ip", "") or "unknown").split(",")[0].strip()
         try:
             with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=10) as conn:
-                if not within_rate_limit(conn, ip):
+                if not ip_within_limit(conn, ip):
                     return self._send(429, {"error": "詢問太頻繁，請稍後再試"})
-                chunks = retrieve(conn, embed_query(question))
-            reply = answer(question, chunks)
+                key = cache_key(question)
+                hit = cache_get(conn, key)
+                if hit:
+                    return self._send(200, {"answer": hit[0], "sources": hit[1], "cached": True})
+                if breaker_open(conn):
+                    return self._send(503, {"error": "系統暫停服務中，請約 10 分鐘後再試"})
+                if not daily_within_limit(conn):
+                    return self._send(429, {"error": "今日的線上問答額度已用完，請明天再試"})
+                try:
+                    chunks = retrieve(conn, embed_query(question))
+                    reply = answer(question, chunks)
+                except Exception as exc:
+                    print(f"gemini error: {type(exc).__name__}: {exc}")
+                    record_failure(conn, exc)
+                    return self._send(503, {"error": "系統暫時無法回答，請稍後再試"})
+                sources = []
+                for src, _, score in chunks:
+                    if src not in [s["source"] for s in sources]:
+                        sources.append({"source": src, "score": round(float(score), 3)})
+                if reply:
+                    cache_put(conn, key, reply, sources)
         except Exception as exc:  # 不把內部錯誤細節回傳給使用者
             print(f"chat error: {type(exc).__name__}: {exc}")
             return self._send(500, {"error": "系統暫時無法回答，請稍後再試"})
-
-        sources = []
-        for src, _, score in chunks:
-            if src not in [s["source"] for s in sources]:
-                sources.append({"source": src, "score": round(float(score), 3)})
         return self._send(200, {"answer": reply, "sources": sources})
 
     def do_GET(self):

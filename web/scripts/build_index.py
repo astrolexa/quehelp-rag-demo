@@ -89,7 +89,11 @@ def main():
         cur.execute(f"CREATE TABLE IF NOT EXISTS kb_chunks (id serial PRIMARY KEY, source text NOT NULL, "
                     f"content text NOT NULL, embedding vector({EMBED_DIM}) NOT NULL)")
         cur.execute("CREATE TABLE IF NOT EXISTS api_usage (bucket text PRIMARY KEY, n int NOT NULL)")
+        cur.execute("CREATE TABLE IF NOT EXISTS answer_cache (qhash text PRIMARY KEY, answer text NOT NULL, "
+                    "sources jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now())")
+        cur.execute("CREATE TABLE IF NOT EXISTS api_state (key text PRIMARY KEY, until timestamptz NOT NULL)")
         cur.execute("TRUNCATE kb_chunks")
+        cur.execute("TRUNCATE answer_cache")  # 知識庫更新後，舊答案作廢
         for (src, content), vec in zip(rows, vectors):
             cur.execute("INSERT INTO kb_chunks (source, content, embedding) VALUES (%s, %s, %s::vector)",
                         (src, content, "[" + ",".join(f"{v:.6f}" for v in vec) + "]"))
