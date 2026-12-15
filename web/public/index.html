@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QueHelp｜企業客服 RAG 問答展示</title>
+<meta name="description" content="QueHelp：以 RAG 架構實作的企業客服問答系統線上展示（知識庫為虛構資料）。">
+<style>
+  :root { --accent: #0d9488; --accent-2: #14b8a6; --bg: #f1f5f9; --text: #0f172a; --muted: #64748b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Helvetica Neue", Helvetica, Arial, "PingFang TC", "Microsoft JhengHei", sans-serif; background: var(--bg); color: var(--text); }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 24px 16px 140px; }
+  header h1 { margin: 0; font-size: 26px; background: linear-gradient(90deg, var(--accent), #0284c7); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  header p { margin: 6px 0 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+  .chip { border: 1px solid #cbd5e1; background: #fff; border-radius: 999px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
+  .chip:hover { border-color: var(--accent); color: var(--accent); }
+  .msg { margin: 12px 0; display: flex; }
+  .msg.user { justify-content: flex-end; }
+  .bubble { max-width: 85%; padding: 10px 14px; border-radius: 14px; line-height: 1.7; white-space: pre-wrap; font-size: 15px; }
+  .user .bubble { background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+  .bot .bubble { background: #fff; border: 1px solid #e2e8f0; border-bottom-left-radius: 4px; }
+  .sources { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .sources span { display: inline-block; background: #f1f5f9; border-radius: 6px; padding: 1px 6px; margin: 2px 4px 0 0; }
+  .error .bubble { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+  form { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid #e2e8f0; padding: 12px 16px; }
+  .bar { max-width: 760px; margin: 0 auto; display: flex; gap: 8px; }
+  input { flex: 1; font-size: 16px; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 10px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  button.send { background: linear-gradient(90deg, var(--accent), var(--accent-2)); color: #fff; border: 0; border-radius: 10px; padding: 0 18px; font-size: 15px; cursor: pointer; }
+  button.send:disabled { opacity: .5; cursor: default; }
+  .gate { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 20px; margin-top: 20px; }
+  .gate input { width: 100%; margin: 10px 0; }
+  .foot { font-size: 12px; color: var(--muted); margin-top: 24px; }
+  .foot a { color: var(--accent); }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>QueHelp 客服問答</h1>
+    <p>以 RAG（檢索增強生成）實作的企業客服問答系統：先從知識庫檢索相關條款，再由語言模型依據條款回答，並標示資料來源。<br>
+    範例情境為虛構的「晴川生活家電」，知識庫內容皆為虛構資料。</p>
+  </header>
+
+  <section id="gate" class="gate hidden">
+    <b>請輸入存取碼</b>
+    <input id="code" type="password" placeholder="存取碼" autocomplete="off">
+    <button class="send" id="codeBtn" style="padding:10px 18px">開始使用</button>
+    <div id="gateErr" class="sources" style="color:#b91c1c"></div>
+  </section>
+
+  <section id="app" class="hidden">
+    <div class="chips" id="chips"></div>
+    <div id="log"></div>
+    <div class="foot">原始碼與評估結果：<a href="https://github.com/astrolexa/quehelp-rag-demo" target="_blank" rel="noopener">github.com/astrolexa/quehelp-rag-demo</a></div>
+  </section>
+</div>
+
+<form id="form" class="hidden">
+  <div class="bar">
+    <input id="q" maxlength="300" placeholder="輸入問題，例如：冰箱可以配送到金門嗎？" autocomplete="off">
+    <button class="send" id="sendBtn">送出</button>
+  </div>
+</form>
+
+<script>
+  const SAMPLES = ['冰箱可以配送到金門嗎？', '買多少錢以上可以免運費？', '已經拆封的濾網可以退貨嗎？', '空氣清淨機濾網多久要換？', '會員點數怎麼折抵？', '保固期間外送修怎麼收費？'];
+  const $ = (id) => document.getElementById(id);
+  let code = sessionStorage.getItem('qh-code') || '';
+
+  function show(app) {
+    $('gate').classList.toggle('hidden', app);
+    $('app').classList.toggle('hidden', !app);
+    $('form').classList.toggle('hidden', !app);
+    if (app) $('q').focus(); else $('code').focus();
+  }
+
+  function add(role, text, sources) {
+    const row = document.createElement('div');
+    row.className = 'msg ' + role;
+    const b = document.createElement('div');
+    b.className = 'bubble';
+    b.textContent = text;
+    if (sources && sources.length) {
+      const s = document.createElement('div');
+      s.className = 'sources';
+      s.textContent = '參考資料：';
+      sources.forEach((x) => { const t = document.createElement('span'); t.textContent = x.source; s.appendChild(t); });
+      b.appendChild(s);
+    }
+    row.appendChild(b);
+    $('log').appendChild(row);
+    row.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    return row;
+  }
+
+  async function ask(question) {
+    const r = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Access-Code': code },
+      body: JSON.stringify({ message: question }),
+    });
+    const data = await r.json().catch(() => ({ error: '系統暫時無法回答' }));
+    return { status: r.status, data };
+  }
+
+  async function send(question) {
+    question = question.trim();
+    if (!question) return;
+    $('q').value = '';
+    $('sendBtn').disabled = true;
+    add('user', question);
+    const pending = add('bot', '查詢中…');
+    try {
+      const { status, data } = await ask(question);
+      pending.remove();
+      if (status === 401) { sessionStorage.removeItem('qh-code'); code = ''; $('gateErr').textContent = '存取碼錯誤或已更換，請重新輸入'; show(false); return; }
+      if (data.error) add('error', data.error); else add('bot', data.answer, data.sources);
+    } catch { pending.remove(); add('error', '連線失敗，請稍後再試'); }
+    $('sendBtn').disabled = false;
+    $('q').focus();
+  }
+
+  SAMPLES.forEach((t) => {
+    const c = document.createElement('button');
+    c.className = 'chip'; c.type = 'button'; c.textContent = t;
+    c.onclick = () => send(t);
+    $('chips').appendChild(c);
+  });
+  $('form').onsubmit = (e) => { e.preventDefault(); send($('q').value); };
+  $('codeBtn').onclick = () => { code = $('code').value.trim(); if (!code) return; sessionStorage.setItem('qh-code', code); $('gateErr').textContent = ''; show(true); };
+  $('code').onkeydown = (e) => { if (e.key === 'Enter') $('codeBtn').click(); };
+  show(!!code);
+</script>
+</body>
+</html>

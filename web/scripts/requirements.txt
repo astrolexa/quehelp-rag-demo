@@ -1,0 +1,4 @@
+google-genai>=1.20
+psycopg[binary]>=3.2
+pypdf>=4
+python-docx>=1.1
