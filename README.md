@@ -4,6 +4,8 @@
 
 知識庫同時以 **Model Context Protocol（MCP）** 包裝成工具，外部的 AI 助理也能查詢同一份知識庫。
 
+**線上試用**：<https://quehelp-rag-demo.vercel.app>（存取碼 `QH876728`）
+
 > 本 repo 為公開展示版。知識庫是虛構的「晴川生活家電」客服文件，公司、產品型號、地址與電話皆非真實。
 
 ## 架構
@@ -108,6 +110,19 @@ python eval/run_eval.py --answer --chunk 256   # 另外檢查回答是否包含�
 
 4. **自動評分本身也需要驗證。** 「已拆封的濾網不適用無條件退貨」意思正確，但不含關鍵字「耗材」而被判錯；以 bge-m3 的結果人工複核，22 題中約 3 題屬於這類誤判。關鍵字比對適合快速比較設定，最終仍需人工抽查或改用語意比對。
 
+**線上版結果**（`web/`：Gemini embedding + Neon pgvector + gemini-2.5-flash，提示詞要求先檢查例外條款、找不到依據時拒答）
+
+```bash
+python eval/run_eval_online.py   # 對已部署的線上版跑同一份 22 題
+```
+
+| 項目 | 結果 |
+|---|---|
+| 檢索命中（前 4 段） | 22／22（100%） |
+| 回答包含關鍵事實 | 22／22（100%） |
+
+先前本機版答錯的「冰箱可以配送到金門嗎？」，線上版正確回答「大型家電不配送至離島」；範圍外的問題（例如「特休可以預支嗎？」）則回覆固定的拒答句，不會編造答案。
+
 **下一步**：比較較大的生成模型、在提示詞要求「先列出依據再回答」、加入「依據不足時拒答」的判斷，並擴充評估集。這也是我想進一步研究的問題：**如何用可重現的方式評估並改善企業 RAG 系統的可靠度**。
 
 ## 執行方式
@@ -137,6 +152,25 @@ npm run dev                   # http://localhost:5173
 | `OPENAI_API_KEY` / `OPENAI_MODEL` | 使用 OpenAI（預設 gpt-4o-mini） |
 | `OLLAMA_LLM_MODEL` / `OLLAMA_EMBED_MODEL` | 本機 Ollama 模型（預設 llama3.2、nomic-embed-text；中文知識庫建議 embedding 改用 `bge-m3`） |
 
+## 線上版（web/）
+
+為了讓沒有安裝環境的人也能試用，`web/` 是部署在 Vercel 的精簡版：
+
+- `public/index.html`：輸入存取碼後即可提問，回答附引用來源。
+- `api/chat.py`：Python serverless function，檢索 Neon pgvector 後交給 Gemini 回答。API key 只存在伺服器端環境變數。
+- `scripts/build_index.py`：把 `backend/knowledge_base` 切塊、轉向量後寫入 Neon。
+
+公開 API 最大的風險是被濫用而產生費用，因此加了多層防護：
+
+| 防護 | 做法 |
+|---|---|
+| 存取碼 | 沒有存取碼不呼叫任何外部 API |
+| 限流 | 單一 IP 每分鐘 6 次、全站每日 200 次 |
+| 相同問題快取 | 7 天內相同問題直接回傳，不消耗額度 |
+| 自動熔斷 | 5 分鐘內失敗 5 次或遭上游限流，暫停呼叫 10 分鐘 |
+| 緊急開關 | 環境變數 `CHAT_ENABLED=false` 立即停用 |
+| 免費額度 key | 使用未綁定帳單的 Gemini key，超量只會被拒絕，不會產生費用 |
+
 ## 已知限制
 
 - 上傳新文件後，需刪除 `backend/vector_db/` 重建索引，新內容才會被檢索到。
@@ -155,6 +189,7 @@ backend/
   skills/             情境規則
   knowledge_base/     虛構的範例知識庫
 frontend/             Vue 3 + TypeScript 介面
-eval/                 問答評估集與評估程式
+eval/                 問答評估集與評估程式（run_eval_online.py 測線上版）
+web/                  Vercel 線上版（前端、serverless API、建索引腳本）
 integrations/n8n/     n8n × LINE 對話機器人與新聞推播流程
 ```
